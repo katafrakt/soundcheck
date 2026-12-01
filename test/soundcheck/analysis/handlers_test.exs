@@ -94,6 +94,44 @@ defmodule Soundcheck.Analysis.HandlersTest do
       assert events.closed?
     end
 
+    test "attach_hook in a helper function of the module opens the set" do
+      {:ok, set} =
+        Handlers.handler_set(SoundcheckFixtures.LocalHelperHookLive, :handle_event, hooks())
+
+      assert set.open_reasons == [:attach_hook]
+    end
+
+    test "attach_hook in a project function reached through a capture opens the set" do
+      {:ok, info} =
+        Handlers.handler_set(SoundcheckFixtures.RemoteCaptureHookLive, :handle_info, hooks())
+
+      assert info.open_reasons == [:attach_hook]
+
+      {:ok, events} =
+        Handlers.handler_set(SoundcheckFixtures.RemoteCaptureHookLive, :handle_event, hooks())
+
+      assert events.closed?
+    end
+
+    test "calls into project helpers and dependencies that attach nothing leave the set closed" do
+      {:ok, set} =
+        Handlers.handler_set(SoundcheckFixtures.NoAttachHelperLive, :handle_event, hooks())
+
+      assert set.closed?
+    end
+
+    test "helper modules that call each other in a cycle do not loop" do
+      {:ok, plain} = Handlers.handler_set(SoundcheckFixtures.CycleLive, :handle_event, hooks())
+      assert plain.closed?
+
+      assert Handlers.attach_hook_reasons(
+               SoundcheckFixtures.CycleAttachLive,
+               :handle_params,
+               hooks()
+             ) ==
+               [:attach_hook]
+    end
+
     test "attach_hook in a live_session on_mount hook opens the set" do
       {:ok, routes} = Introspect.live_routes(SoundcheckFixtures.SessionHookRouter)
 

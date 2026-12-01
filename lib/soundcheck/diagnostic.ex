@@ -45,8 +45,8 @@ defmodule Soundcheck.Diagnostic do
       inside conditions soundcheck cannot evaluate, such as
       `:if={@user.role == :admin}`, while another receiver handles it.
     * `:open_handlers`, `:attach_hook` - an `attach_hook/4` call in the
-      receiver or its `on_mount` hooks may add handlers soundcheck cannot
-      list.
+      receiver, its `on_mount` hooks, or a project function they call may
+      add handlers soundcheck cannot list.
     * `:hook_module_unreadable`, `:unreadable_on_mount` - an `on_mount`
       hook module cannot be read.
     * `:open_handle_params` - `handle_params/3` may set the assign.

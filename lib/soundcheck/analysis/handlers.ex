@@ -6,8 +6,10 @@ defmodule Soundcheck.Analysis.Handlers do
   # A handler set is `closed?` when soundcheck can list every message the
   # module accepts: the module carries debug info, and no `attach_hook/4` in
   # the module or in its `on_mount` hooks, declared in the module or by the
-  # `live_session` of a route to it, targets the callback's stage. Rules
-  # report an unhandled message only against a closed set.
+  # `live_session` of a route to it, targets the callback's stage. The scan
+  # follows calls into the project's own functions, so a helper that attaches
+  # the hook counts. Rules report an unhandled message only against a closed
+  # set.
   #
   # Each public function memoizes its AST walks per module per run through
   # `Soundcheck.Once`: rules ask once per emitter, and every fresh answer
@@ -274,46 +276,156 @@ defmodule Soundcheck.Analysis.Handlers do
 
   @doc """
   Why `stage` of `module` may run code soundcheck does not read:
-  `attach_hook(socket, name, stage, fun)` in the module or in any of its
-  `on_mount` hook modules adds a handler, and a hook that halts keeps
-  LiveView from calling the module's own callback. Returns `[]` when no
-  hook attaches to `stage`, which can be any lifecycle stage.
+  `attach_hook(socket, name, stage, fun)` adds a handler, and a hook that
+  halts keeps LiveView from calling the module's own callback. The call may
+  sit in the module, in any of its `on_mount` hook modules, or in a project
+  function they call or capture, directly or through other project
+  functions. Calls into dependencies and the standard library are not
+  followed, nor are calls whose module or function is dynamic (`apply/3`).
+  Returns `[]` when no hook attaches to `stage`, which can be any lifecycle
+  stage.
   """
   @spec attach_hook_reasons(module(), atom(), MountHooks.route_hooks()) ::
           [Soundcheck.Diagnostic.reason()]
   def attach_hook_reasons(module, stage, route_hooks) do
     [module | MountHooks.hook_modules(module, route_hooks)]
     |> Enum.uniq()
-    |> Enum.flat_map(&attaches?(&1, stage))
+    |> Enum.flat_map(&attach_reasons(&1, stage))
     |> Enum.uniq()
   end
 
-  defp attaches?(module, stage),
-    do: Once.run({__MODULE__, :attaches, module, stage}, fn -> read_attaches(module, stage) end)
-
-  defp read_attaches(module, stage) do
-    case DebugInfo.definitions(module) do
-      {:ok, %DebugInfo.Info{definitions: definitions}} ->
-        if Enum.any?(definitions, &attaches_in?(&1, stage)), do: [:attach_hook], else: []
+  defp attach_reasons(module, stage) do
+    case attached_stages(module) do
+      {:ok, stages} ->
+        if MapSet.member?(stages, stage) or MapSet.member?(stages, :any),
+          do: [:attach_hook],
+          else: []
 
       {:error, _reason} ->
         [:hook_module_unreadable]
     end
   end
 
-  defp attaches_in?({_name_arity, _kind, _meta, clauses}, stage) do
-    Enum.any?(clauses, fn {_meta, _args, _guards, body} ->
-      body
-      |> Macro.prewalker()
-      |> Enum.any?(fn
-        {{:., _, [Phoenix.LiveView, :attach_hook]}, _, [_socket, _name, hook_stage, _fun]} ->
-          hook_stage == stage or not is_atom(hook_stage)
-
-        _node ->
-          false
-      end)
+  # The stages `module` attaches hooks to, itself or through the project
+  # functions it reaches; `:any` stands for a stage that is not a literal
+  # atom. One walk answers every stage, so it is memoized per module.
+  defp attached_stages(module) do
+    Once.run({__MODULE__, :attached_stages, module}, fn ->
+      with {:ok, functions} <- function_summaries(module),
+           do: {:ok, reach_from(module, functions)}
     end)
   end
+
+  defp reach_from(module, functions) do
+    start = for {name_arity, _summary} <- functions, do: {module, name_arity}
+    reach(start, %{module => functions}, MapSet.new(), MapSet.new())
+  end
+
+  # `sums` holds the summaries read so far (`nil` for a module not followed),
+  # so a walk reads each module once.
+  defp reach([], _sums, _seen, stages), do: stages
+
+  defp reach([{module, name_arity} = function | rest], sums, seen, stages) do
+    if MapSet.member?(seen, function) do
+      reach(rest, sums, seen, stages)
+    else
+      seen = MapSet.put(seen, function)
+      {sums, functions} = summaries_of(sums, module)
+
+      case functions && Map.get(functions, name_arity) do
+        %{stages: attached, callees: callees} ->
+          reach(callees ++ rest, sums, seen, MapSet.union(stages, attached))
+
+        _undefined ->
+          reach(rest, sums, seen, stages)
+      end
+    end
+  end
+
+  defp summaries_of(sums, module) do
+    case sums do
+      %{^module => functions} ->
+        {sums, functions}
+
+      _unread ->
+        functions =
+          with true <- project_module?(module),
+               {:ok, functions} <- function_summaries(module),
+               do: functions,
+               else: (_not_followed -> nil)
+
+        {Map.put(sums, module, functions), functions}
+    end
+  end
+
+  # Whether the module's source file is in the project: under the working
+  # directory, outside `deps`. Reads the compile info, not the debug info,
+  # so asking about `Enum` or Phoenix costs no AST read.
+  defp project_module?(module) do
+    with {:module, ^module} <- Code.ensure_loaded(module),
+         source when is_list(source) <- module.module_info(:compile)[:source] do
+      file = List.to_string(source)
+      root = File.cwd!()
+
+      String.starts_with?(file, root <> "/") and
+        not String.starts_with?(file, Path.join(root, "deps") <> "/")
+    else
+      _not_compiled_here -> false
+    end
+  end
+
+  # `%{{name, arity} => %{stages: MapSet, callees: [{module, {name, arity}}]}}`
+  defp function_summaries(module) do
+    Once.run({__MODULE__, :function_summaries, module}, fn ->
+      with {:ok, %DebugInfo.Info{definitions: definitions}} <- DebugInfo.definitions(module) do
+        {:ok,
+         Map.new(definitions, fn {name_arity, _kind, _meta, clauses} ->
+           {name_arity, summarize(clauses, module)}
+         end)}
+      end
+    end)
+  end
+
+  defp summarize(clauses, module) do
+    empty = %{stages: MapSet.new(), callees: []}
+
+    Enum.reduce(clauses, empty, fn {_meta, _args, _guards, body}, summary ->
+      {_body, summary} = Macro.prewalk(body, summary, &collect(&1, &2, module))
+      summary
+    end)
+  end
+
+  defp collect(
+         {{:., _, [Phoenix.LiveView, :attach_hook]}, _, [_socket, _name, stage, _fun]} = node,
+         summary,
+         _module
+       ) do
+    stage = if is_atom(stage), do: stage, else: :any
+    {node, %{summary | stages: MapSet.put(summary.stages, stage)}}
+  end
+
+  # A capture (`&on_event/3`, `&Hooks.on_event/3`) names the function it
+  # calls; the walk stops there so the inner `Hooks.on_event()` is not read
+  # as a call with no arguments.
+  defp collect({:&, _, [{:/, _, [{name, _, context}, arity]}]}, summary, module)
+       when is_atom(name) and is_atom(context) and is_integer(arity),
+       do: {nil, call(summary, module, name, arity)}
+
+  defp collect({:&, _, [{:/, _, [{{:., _, [target, name]}, _, []}, arity]}]}, summary, _module)
+       when is_atom(target) and is_atom(name) and is_integer(arity),
+       do: {nil, call(summary, target, name, arity)}
+
+  defp collect({{:., _, [target, name]}, _, args} = node, summary, _module)
+       when is_atom(target) and is_atom(name) and is_list(args),
+       do: {node, call(summary, target, name, length(args))}
+
+  defp collect({name, _, args} = node, summary, module) when is_atom(name) and is_list(args),
+    do: {node, call(summary, module, name, length(args))}
+
+  defp collect(node, summary, _module), do: {node, summary}
+
+  defp call(summary, module, name, arity),
+    do: %{summary | callees: [{module, {name, arity}} | summary.callees]}
 
   # ── Senders ──
 
