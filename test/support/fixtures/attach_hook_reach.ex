@@ -114,3 +114,33 @@ defmodule SoundcheckFixtures.UnreadableHelperLive do
   def render(assigns), do: ~H'<button phx-click="x">x</button>'
   def handle_event("x", _params, socket), do: {:noreply, socket}
 end
+
+# `enter/1` and `back/1` call each other, and only `back/1` reaches the
+# attaching `leaf/1`: both functions reach the hook, whichever the scan
+# enters first.
+defmodule SoundcheckFixtures.CycleTail do
+  @moduledoc false
+  import Phoenix.LiveView, only: [attach_hook: 4]
+
+  def enter(socket), do: back(socket)
+  def back(socket), do: socket |> enter() |> leaf()
+  def leaf(socket), do: attach_hook(socket, :tail, :handle_info, fn _m, s -> {:cont, s} end)
+end
+
+defmodule SoundcheckFixtures.CycleTailEnterLive do
+  @moduledoc false
+  use Phoenix.LiveView
+
+  def mount(_params, _session, socket), do: {:ok, SoundcheckFixtures.CycleTail.enter(socket)}
+  def render(assigns), do: ~H'<button phx-click="x">x</button>'
+  def handle_event("x", _params, socket), do: {:noreply, socket}
+end
+
+defmodule SoundcheckFixtures.CycleTailBackLive do
+  @moduledoc false
+  use Phoenix.LiveView
+
+  def mount(_params, _session, socket), do: {:ok, SoundcheckFixtures.CycleTail.back(socket)}
+  def render(assigns), do: ~H'<button phx-click="x">x</button>'
+  def handle_event("x", _params, socket), do: {:noreply, socket}
+end
