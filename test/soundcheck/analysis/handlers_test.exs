@@ -120,6 +120,14 @@ defmodule Soundcheck.Analysis.HandlersTest do
       assert set.closed?
     end
 
+    test "a project helper without debug info opens the set as unreadable" do
+      {:ok, set} =
+        Handlers.handler_set(SoundcheckFixtures.UnreadableHelperLive, :handle_event, hooks())
+
+      refute set.closed?
+      assert set.open_reasons == [:hook_module_unreadable]
+    end
+
     test "helper modules that call each other in a cycle do not loop" do
       {:ok, plain} = Handlers.handler_set(SoundcheckFixtures.CycleLive, :handle_event, hooks())
       assert plain.closed?

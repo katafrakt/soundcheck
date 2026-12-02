@@ -95,3 +95,22 @@ defmodule SoundcheckFixtures.CycleAttachLive do
   def render(assigns), do: ~H'<button phx-click="x">x</button>'
   def handle_event("x", _params, socket), do: {:noreply, socket}
 end
+
+defmodule SoundcheckFixtures.UndebuggableHelper do
+  @moduledoc false
+  # Without debug info, soundcheck cannot tell whether this attaches a hook.
+  @compile {:debug_info, false}
+
+  def attach(socket), do: socket
+end
+
+defmodule SoundcheckFixtures.UnreadableHelperLive do
+  @moduledoc false
+  use Phoenix.LiveView
+
+  def mount(_params, _session, socket),
+    do: {:ok, SoundcheckFixtures.UndebuggableHelper.attach(socket)}
+
+  def render(assigns), do: ~H'<button phx-click="x">x</button>'
+  def handle_event("x", _params, socket), do: {:noreply, socket}
+end

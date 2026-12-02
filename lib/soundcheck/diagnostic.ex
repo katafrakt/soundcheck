@@ -48,7 +48,9 @@ defmodule Soundcheck.Diagnostic do
       receiver, its `on_mount` hooks, or a project function they call may
       add handlers soundcheck cannot list.
     * `:hook_module_unreadable`, `:unreadable_on_mount` - an `on_mount`
-      hook module cannot be read.
+      hook module cannot be read. `:hook_module_unreadable` also covers a
+      project function that the receiver or its hooks call and that has no
+      debug info.
     * `:open_handle_params` - `handle_params/3` may set the assign.
     * `:no_live_socket` - the JavaScript sources construct no
       `LiveSocket`.

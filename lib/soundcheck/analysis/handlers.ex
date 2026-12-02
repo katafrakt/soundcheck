@@ -298,10 +298,15 @@ defmodule Soundcheck.Analysis.Handlers do
 
   defp attach_reasons(module, stage) do
     case attached_stages(module) do
-      {:ok, stages} ->
-        if MapSet.member?(stages, stage) or MapSet.member?(stages, :any),
-          do: [:attach_hook],
-          else: []
+      {:ok, %{stages: stages, unreadable?: unreadable?}} ->
+        attached =
+          if MapSet.member?(stages, stage) or MapSet.member?(stages, :any),
+            do: [:attach_hook],
+            else: []
+
+        # A helper without debug info could attach any stage, so it opens
+        # every set the walk reaches it from.
+        attached ++ if(unreadable?, do: [:hook_module_unreadable], else: [])
 
       {:error, _reason} ->
         [:hook_module_unreadable]
@@ -310,7 +315,9 @@ defmodule Soundcheck.Analysis.Handlers do
 
   # The stages `module` attaches hooks to, itself or through the project
   # functions it reaches; `:any` stands for a stage that is not a literal
-  # atom. One walk answers every stage, so it is memoized per module.
+  # atom. `unreadable?` is set when the walk reached a project module without
+  # debug info, whose own calls are unknown. One walk answers every stage, so
+  # it is memoized per module.
   defp attached_stages(module) do
     Once.run({__MODULE__, :attached_stages, module}, fn ->
       with {:ok, functions} <- function_summaries(module),
@@ -320,26 +327,38 @@ defmodule Soundcheck.Analysis.Handlers do
 
   defp reach_from(module, functions) do
     start = for {name_arity, _summary} <- functions, do: {module, name_arity}
-    reach(start, %{module => functions}, MapSet.new(), MapSet.new())
+
+    reach(start, %{module => functions}, MapSet.new(), %{stages: MapSet.new(), unreadable?: false})
   end
 
-  # `sums` holds the summaries read so far (`nil` for a module not followed),
-  # so a walk reads each module once.
-  defp reach([], _sums, _seen, stages), do: stages
+  # `sums` holds the summaries read so far (`nil` for a module not followed,
+  # `:unreadable` for a project module without debug info), so a walk reads
+  # each module once.
+  defp reach([], _sums, _seen, result), do: result
 
-  defp reach([{module, name_arity} = function | rest], sums, seen, stages) do
+  defp reach([{module, name_arity} = function | rest], sums, seen, result) do
     if MapSet.member?(seen, function) do
-      reach(rest, sums, seen, stages)
+      reach(rest, sums, seen, result)
     else
       seen = MapSet.put(seen, function)
       {sums, functions} = summaries_of(sums, module)
 
-      case functions && Map.get(functions, name_arity) do
-        %{stages: attached, callees: callees} ->
-          reach(callees ++ rest, sums, seen, MapSet.union(stages, attached))
+      case functions do
+        :unreadable ->
+          reach(rest, sums, seen, %{result | unreadable?: true})
 
-        _undefined ->
-          reach(rest, sums, seen, stages)
+        nil ->
+          reach(rest, sums, seen, result)
+
+        %{} ->
+          case Map.get(functions, name_arity) do
+            %{stages: attached, callees: callees} ->
+              result = %{result | stages: MapSet.union(result.stages, attached)}
+              reach(callees ++ rest, sums, seen, result)
+
+            _undefined ->
+              reach(rest, sums, seen, result)
+          end
       end
     end
   end
@@ -351,10 +370,12 @@ defmodule Soundcheck.Analysis.Handlers do
 
       _unread ->
         functions =
-          with true <- project_module?(module),
-               {:ok, functions} <- function_summaries(module),
-               do: functions,
-               else: (_not_followed -> nil)
+          if project_module?(module) do
+            case function_summaries(module) do
+              {:ok, functions} -> functions
+              {:error, _reason} -> :unreadable
+            end
+          end
 
         {Map.put(sums, module, functions), functions}
     end
