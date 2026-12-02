@@ -380,7 +380,7 @@ defmodule Soundcheck.Analysis.Handlers do
   end
 
   # Whether the module's source file is in the project: under the project's
-  # directory or, in an umbrella, under any of its apps, and not under a
+  # directory or one of its path dependencies, and not under a fetched
   # dependency. Reads the compile info, not the debug info, so asking about
   # `Enum` or Phoenix costs no AST read. Memoized per module, as every walk
   # asks about the same few modules.
@@ -400,14 +400,19 @@ defmodule Soundcheck.Analysis.Handlers do
 
   defp under?(file, dir), do: String.starts_with?(file, dir <> "/")
 
+  # `{included, excluded}` directories. Mix gives umbrella siblings, at any
+  # depth of the dependency tree, and `path:` dependencies the path SCM, so
+  # both count as project code. Fetched dependencies are excluded by path
+  # because `deps` sits under the project's directory.
   defp project_dirs do
     Once.run({__MODULE__, :project_dirs}, fn ->
       root = Path.dirname(Mix.Project.project_file() || Path.join(File.cwd!(), "mix.exs"))
-      apps = for {_app, path} <- Mix.Project.apps_paths() || %{}, do: Path.expand(path, root)
-      siblings = for dep <- Mix.Dep.cached(), dep.opts[:in_umbrella], do: dep.opts[:dest]
-      included = [root | apps ++ siblings]
+      paths = Mix.Project.deps_paths()
 
-      {included, Map.values(Mix.Project.deps_paths()) -- included}
+      local =
+        for {app, Mix.SCM.Path} <- Mix.Project.deps_scms(), do: Path.expand(paths[app], root)
+
+      {[root | local], Map.values(paths) -- local}
     end)
   end
 
