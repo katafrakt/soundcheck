@@ -360,18 +360,21 @@ defmodule Soundcheck.Analysis.Handlers do
 
   # Whether the module's source file is in the project: under the working
   # directory, outside `deps`. Reads the compile info, not the debug info,
-  # so asking about `Enum` or Phoenix costs no AST read.
+  # so asking about `Enum` or Phoenix costs no AST read. Memoized per module,
+  # as every walk asks about the same few modules.
   defp project_module?(module) do
-    with {:module, ^module} <- Code.ensure_loaded(module),
-         source when is_list(source) <- module.module_info(:compile)[:source] do
-      file = List.to_string(source)
-      root = File.cwd!()
+    Once.run({__MODULE__, :project_module?, module}, fn ->
+      with {:module, ^module} <- Code.ensure_loaded(module),
+           source when is_list(source) <- module.module_info(:compile)[:source] do
+        file = List.to_string(source)
+        root = File.cwd!()
 
-      String.starts_with?(file, root <> "/") and
-        not String.starts_with?(file, Path.join(root, "deps") <> "/")
-    else
-      _not_compiled_here -> false
-    end
+        String.starts_with?(file, root <> "/") and
+          not String.starts_with?(file, Path.join(root, "deps") <> "/")
+      else
+        _not_compiled_here -> false
+      end
+    end)
   end
 
   # `%{{name, arity} => %{stages: MapSet, callees: [{module, {name, arity}}]}}`
