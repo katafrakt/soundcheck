@@ -37,8 +37,8 @@ defmodule Soundcheck.Check.Warning.UnhandledEvent do
       event name or target is dynamic, the target is a CSS selector, the
       template has no known render path, or the receiver attaches handlers
       with `attach_hook/4`, directly or in a project function it calls
-      (calls through `apply/3` are not followed). The message suggests the closest handled event
-      within a few edits.
+      (calls through `apply/3` are not followed). The message suggests
+      the closest handled event within a few edits.
 
       A shared component may render an event only for some of its callers.
       When the event sits inside conditions soundcheck cannot evaluate
