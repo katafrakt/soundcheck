@@ -213,7 +213,8 @@ defmodule Soundcheck.Analysis.Handlers do
   defp event_patterns(binary, _guards) when is_binary(binary), do: [{:literal, binary}]
 
   defp event_patterns({:<<>>, _, [{:"::", _, [prefix, _type]} | _rest]}, _guards)
-       when is_binary(prefix), do: [{:prefix, prefix}]
+       when is_binary(prefix),
+       do: [{:prefix, prefix}]
 
   defp event_patterns({:=, _, [left, right]}, guards) do
     case {event_patterns(left, guards), event_patterns(right, guards)} do
@@ -243,7 +244,8 @@ defmodule Soundcheck.Analysis.Handlers do
   end
 
   defp or_literals({{:., _, [:erlang, :"=:="]}, _, [{name, _, _}, literal]}, {name, _, _})
-       when is_binary(literal), do: {:ok, [literal]}
+       when is_binary(literal),
+       do: {:ok, [literal]}
 
   defp or_literals(_guard, _var), do: :error
 
@@ -358,22 +360,35 @@ defmodule Soundcheck.Analysis.Handlers do
     end
   end
 
-  # Whether the module's source file is in the project: under the working
-  # directory, outside `deps`. Reads the compile info, not the debug info,
-  # so asking about `Enum` or Phoenix costs no AST read. Memoized per module,
-  # as every walk asks about the same few modules.
+  # Whether the module's source file is in the project: under the project's
+  # directory or, in an umbrella, under any of its apps, and not under a
+  # dependency. Reads the compile info, not the debug info, so asking about
+  # `Enum` or Phoenix costs no AST read. Memoized per module, as every walk
+  # asks about the same few modules.
   defp project_module?(module) do
     Once.run({__MODULE__, :project_module?, module}, fn ->
       with {:module, ^module} <- Code.ensure_loaded(module),
            source when is_list(source) <- module.module_info(:compile)[:source] do
+        {included, excluded} = project_dirs()
         file = List.to_string(source)
-        root = File.cwd!()
 
-        String.starts_with?(file, root <> "/") and
-          not String.starts_with?(file, Path.join(root, "deps") <> "/")
+        Enum.any?(included, &under?(file, &1)) and not Enum.any?(excluded, &under?(file, &1))
       else
         _not_compiled_here -> false
       end
+    end)
+  end
+
+  defp under?(file, dir), do: String.starts_with?(file, dir <> "/")
+
+  defp project_dirs do
+    Once.run({__MODULE__, :project_dirs}, fn ->
+      root = Path.dirname(Mix.Project.project_file() || Path.join(File.cwd!(), "mix.exs"))
+      apps = for {_app, path} <- Mix.Project.apps_paths() || %{}, do: Path.expand(path, root)
+      siblings = for dep <- Mix.Dep.cached(), dep.opts[:in_umbrella], do: dep.opts[:dest]
+      included = [root | apps ++ siblings]
+
+      {included, Map.values(Mix.Project.deps_paths()) -- included}
     end)
   end
 
