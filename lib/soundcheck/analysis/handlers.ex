@@ -213,8 +213,7 @@ defmodule Soundcheck.Analysis.Handlers do
   defp event_patterns(binary, _guards) when is_binary(binary), do: [{:literal, binary}]
 
   defp event_patterns({:<<>>, _, [{:"::", _, [prefix, _type]} | _rest]}, _guards)
-       when is_binary(prefix),
-       do: [{:prefix, prefix}]
+       when is_binary(prefix), do: [{:prefix, prefix}]
 
   defp event_patterns({:=, _, [left, right]}, guards) do
     case {event_patterns(left, guards), event_patterns(right, guards)} do
@@ -244,8 +243,7 @@ defmodule Soundcheck.Analysis.Handlers do
   end
 
   defp or_literals({{:., _, [:erlang, :"=:="]}, _, [{name, _, _}, literal]}, {name, _, _})
-       when is_binary(literal),
-       do: {:ok, [literal]}
+       when is_binary(literal), do: {:ok, [literal]}
 
   defp or_literals(_guard, _var), do: :error
 
