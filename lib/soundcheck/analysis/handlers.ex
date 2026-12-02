@@ -29,6 +29,7 @@ defmodule Soundcheck.Analysis.Handlers do
 
   alias Soundcheck.Analysis.MountHooks
   alias Soundcheck.Beam.DebugInfo
+  alias Soundcheck.Beam.Introspect
   alias Soundcheck.Once
 
   @type pattern ::
@@ -367,53 +368,16 @@ defmodule Soundcheck.Analysis.Handlers do
         {sums, functions}
 
       _unread ->
-        functions =
-          if project_module?(module) do
-            case function_summaries(module) do
-              {:ok, functions} -> functions
-              {:error, _reason} -> :unreadable
-            end
-          end
-
+        functions = if Introspect.project_module?(module), do: read_summaries(module)
         {Map.put(sums, module, functions), functions}
     end
   end
 
-  # Whether the module's source file is in the project: under the project's
-  # directory or one of its path dependencies, and not under a fetched
-  # dependency. Reads the compile info, not the debug info, so asking about
-  # `Enum` or Phoenix costs no AST read. Memoized per module, as every walk
-  # asks about the same few modules.
-  defp project_module?(module) do
-    Once.run({__MODULE__, :project_module?, module}, fn ->
-      with {:module, ^module} <- Code.ensure_loaded(module),
-           source when is_list(source) <- module.module_info(:compile)[:source] do
-        {included, excluded} = project_dirs()
-        file = List.to_string(source)
-
-        Enum.any?(included, &under?(file, &1)) and not Enum.any?(excluded, &under?(file, &1))
-      else
-        _not_compiled_here -> false
-      end
-    end)
-  end
-
-  defp under?(file, dir), do: String.starts_with?(file, dir <> "/")
-
-  # `{included, excluded}` directories. Mix gives umbrella siblings, at any
-  # depth of the dependency tree, and `path:` dependencies the path SCM, so
-  # both count as project code. Fetched dependencies are excluded by path
-  # because `deps` sits under the project's directory.
-  defp project_dirs do
-    Once.run({__MODULE__, :project_dirs}, fn ->
-      root = Path.dirname(Mix.Project.project_file() || Path.join(File.cwd!(), "mix.exs"))
-      paths = Mix.Project.deps_paths()
-
-      local =
-        for {app, Mix.SCM.Path} <- Mix.Project.deps_scms(), do: Path.expand(paths[app], root)
-
-      {[root | local], Map.values(paths) -- local}
-    end)
+  defp read_summaries(module) do
+    case function_summaries(module) do
+      {:ok, functions} -> functions
+      {:error, _reason} -> :unreadable
+    end
   end
 
   # `%{{name, arity} => %{stages: MapSet, callees: [{module, {name, arity}}]}}`
